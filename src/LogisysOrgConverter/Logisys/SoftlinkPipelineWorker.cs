@@ -1,5 +1,6 @@
 using LogisysOrgConverter.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace LogisysOrgConverter.Logisys;
 
@@ -11,15 +12,18 @@ public sealed class SoftlinkPipelineWorker : BackgroundService
 {
     private readonly SoftlinkPipelineQueue _queue;
     private readonly IServiceScopeFactory _scopes;
+    private readonly AutomationOptions _options;
     private readonly ILogger<SoftlinkPipelineWorker> _logger;
 
     public SoftlinkPipelineWorker(
         SoftlinkPipelineQueue queue,
         IServiceScopeFactory scopes,
+        IOptions<AutomationOptions> options,
         ILogger<SoftlinkPipelineWorker> logger)
     {
         _queue = queue;
         _scopes = scopes;
+        _options = options.Value;
         _logger = logger;
     }
 
@@ -30,7 +34,11 @@ public sealed class SoftlinkPipelineWorker : BackgroundService
         await foreach (var runId in _queue.Reader.ReadAllAsync(stoppingToken))
         {
             _queue.SetRunning(runId);
-            _logger.LogInformation("Softlink pipeline starting for run {RunId}", runId);
+            var startedAtUtc = DateTime.UtcNow;
+            _logger.LogInformation(
+                "========== RUN START {RunId} at {Started:yyyy-MM-dd HH:mm:ss} local ==========",
+                runId,
+                DateTime.Now);
 
             try
             {
@@ -70,8 +78,22 @@ public sealed class SoftlinkPipelineWorker : BackgroundService
                 }
 
                 _queue.SetSucceeded(runId, summary.Message);
-                _logger.LogInformation("Softlink pipeline finished for run {RunId}: {Message}", runId, summary.Message);
                 await WriteStatusLogAsync(scope.ServiceProvider, runId, summary.Message, stoppingToken);
+                await LogPerOrganisationAsync(scope.ServiceProvider, runId, stoppingToken);
+
+                var elapsed = DateTime.UtcNow - startedAtUtc;
+                // Build the block first: a repeated {NewLine} placeholder is matched POSITIONALLY,
+                // so five of them demanded five arguments and threw
+                // "Index (zero based) must be ... less than the size of the argument list".
+                var banner = string.Join(
+                    Environment.NewLine,
+                    $"========== RUN COMPLETE {runId} ==========",
+                    $"  Finished : {DateTime.Now:yyyy-MM-dd HH:mm:ss} local",
+                    $"  Duration : {(int)elapsed.TotalMinutes}m {elapsed.Seconds}s",
+                    $"  Result   : {summary.Message}",
+                    $"  Details  : {_options.OutputFolder}",
+                    "========================================================");
+                _logger.LogInformation("{Banner}", banner);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -160,5 +182,67 @@ public sealed class SoftlinkPipelineWorker : BackgroundService
 
         var line = message.Split('\n', 2)[0].Trim();
         return string.IsNullOrEmpty(line) ? "Softlink pipeline failed." : line;
+    }
+
+    /// <summary>
+    /// One line per organisation in the activity log, so the whole outcome is visible without
+    /// opening run-status.log: status, import, COD, Notes and G/L together.
+    /// </summary>
+    private async Task LogPerOrganisationAsync(IServiceProvider services, Guid runId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var db = services.GetRequiredService<AppDbContext>();
+            var rows = await db.RunRows
+                .Where(row => row.RunId == runId)
+                .OrderBy(row => row.Status)
+                .ThenBy(row => row.OrganisationName)
+                .ToListAsync(cancellationToken);
+
+            if (rows.Count == 0)
+            {
+                return;
+            }
+
+            var held = rows.Count(r => r.Status == RowStatuses.Held);
+            var ready = rows.Count(r => r.Status == RowStatuses.Ready);
+            _logger.LogInformation(
+                "---------- ORGANISATIONS ({Total}: {Ready} ready, {Held} held) ----------",
+                rows.Count, ready, held);
+
+            foreach (var row in rows)
+            {
+                if (row.Status == RowStatuses.Held)
+                {
+                    _logger.LogInformation(
+                        "  HELD     | {Name} | row {Row} | {Reason}",
+                        Short(row.OrganisationName), row.SourceRowNumber, row.Reason);
+                    continue;
+                }
+
+                _logger.LogInformation(
+                    "  {Status,-8} | {Name} | import={Import} COD={Cod} Notes={Notes} G/L={Gl}",
+                    row.Status,
+                    Short(row.OrganisationName),
+                    Dash(row.ImportStatus),
+                    Dash(row.CodMarkStatus),
+                    Dash(row.NotesUploadStatus),
+                    Dash(row.LedgerLinkStatus));
+            }
+
+            _logger.LogInformation("--------------------------------------------------------");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Could not write the per-organisation summary.");
+        }
+    }
+
+    private static string Dash(string? value) => string.IsNullOrWhiteSpace(value) ? "-" : value;
+
+    private static string Short(string? value)
+    {
+        value = (value ?? string.Empty).Trim();
+        return value.Length <= 45 ? value.PadRight(45) : value[..42] + "...";
     }
 }

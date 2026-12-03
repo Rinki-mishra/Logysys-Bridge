@@ -152,7 +152,9 @@ public sealed partial class GoogleBrowserSession
         await using var context = await playwright.Chromium.LaunchPersistentContextAsync(_profileDir, new BrowserTypeLaunchPersistentContextOptions
         {
             Channel = channel,
-            Headless = false,
+            // Was hardcoded false, so the Google Sheets window appeared regardless of
+            // GoogleVisitor:ShowBrowser. Honour the setting so runs can be fully headless.
+            Headless = !_visitor.ShowBrowser,
             AcceptDownloads = true,
             Args = ["--start-maximized", "--disable-blink-features=AutomationControlled"],
             IgnoreDefaultArgs = ["--enable-automation"]

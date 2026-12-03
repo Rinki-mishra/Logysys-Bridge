@@ -12,6 +12,12 @@ public sealed class LogisysOptions
 
     public string Password { get; set; } = string.Empty;
 
+    // After sign-in Logi-Sys asks for Company and Branch before it opens. Leave blank to accept
+    // whatever is preselected; set them to pick a specific one (e.g. "SAR Transport Systems Pvt Ltd" / "Mumbai").
+    public string Company { get; set; } = string.Empty;
+
+    public string Branch { get; set; } = string.Empty;
+
     // "msedge" uses the installed Edge browser (recommended).
     public string BrowserChannel { get; set; } = "msedge";
 

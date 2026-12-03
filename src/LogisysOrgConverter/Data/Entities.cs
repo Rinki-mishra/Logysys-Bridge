@@ -126,6 +126,17 @@ public sealed class ConversionRunRow
     public string? NotesUploadMessage { get; set; }
 
     // Softlink Account Info → Cash On Delivery (Excel import does not set this checkbox).
+    // Softlink Reg tab -> GSTIN -> Verify. Verified / NotVerified / Cleared / Failed.
+    public string? GstinVerifyStatus { get; set; }
+
+    public string? GstinVerifyMessage { get; set; }
+
+    // Fixed-recipient "organisation created" announcement (CreatedNotice section).
+    // Set only once the mail has actually left, so a failure is retried next run.
+    public DateTime? CreatedNoticeSentAtUtc { get; set; }
+
+    public string? CreatedNoticeStatus { get; set; }
+
     public string? CodMarkStatus { get; set; }
 
     public string? CodMarkMessage { get; set; }

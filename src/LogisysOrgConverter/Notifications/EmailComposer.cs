@@ -9,7 +9,9 @@ public sealed record EmailDraft(
     string? RecipientName,
     string Subject,
     string Body,
-    IReadOnlyList<CreatedOrganisation> Organisations);
+    IReadOnlyList<CreatedOrganisation> Organisations,
+    // Extra addresses on the To line. Null for the requester mail, which has a single recipient.
+    IReadOnlyList<string>? AlsoTo = null);
 
 public static class EmailComposer
 {

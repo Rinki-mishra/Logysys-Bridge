@@ -75,6 +75,9 @@ builder.Services.AddSingleton<FormMailbox>();
 builder.Services.AddSingleton<GoogleBrowserSession>();
 builder.Services.AddSingleton<GoogleSheets>();
 builder.Services.AddSingleton<MailDelivery>();
+builder.Services.Configure<CreatedNoticeOptions>(
+    builder.Configuration.GetSection(CreatedNoticeOptions.Section));
+builder.Services.AddScoped<OrganisationCreatedNotifier>();
 builder.Services.AddScoped<NotificationStore>();
 builder.Services.Configure<LogisysOrgConverter.GoogleDrive.GoogleOptions>(
     builder.Configuration.GetSection(LogisysOrgConverter.GoogleDrive.GoogleOptions.Section));
@@ -91,7 +94,8 @@ builder.Services.Configure<LogisysOptions>(builder.Configuration.GetSection(Logi
 builder.Services.AddSingleton<LogisysBrowserSession>();
 builder.Services.AddScoped<OrganisationNoteUploader>();
 builder.Services.AddScoped<OrganisationCodMarker>();
-builder.Services.AddScoped<OrganisationLedgerLinker>();
+builder.Services.AddScoped<OrganisationLedgerLinker>();
+builder.Services.AddScoped<OrganisationGstinVerifier>();
 builder.Services.AddScoped<OrganisationImportUploader>();
 builder.Services.AddScoped<SoftlinkOrganisationFinisher>();
 builder.Services.AddScoped<SoftlinkPipeline>();

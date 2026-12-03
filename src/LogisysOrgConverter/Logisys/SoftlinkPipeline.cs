@@ -1,4 +1,5 @@
 using LogisysOrgConverter.Data;
+using LogisysOrgConverter.Notifications;
 
 namespace LogisysOrgConverter.Logisys;
 
@@ -20,17 +21,23 @@ public sealed class SoftlinkPipeline
     private readonly NotificationStore _notifications;
     private readonly SoftlinkOrganisationFinisher _finish;
     private readonly OrganisationLedgerLinker _ledger;
+    private readonly OrganisationGstinVerifier _gstin;
+    private readonly OrganisationCreatedNotifier _createdNotice;
 
     public SoftlinkPipeline(
         OrganisationImportUploader import,
         NotificationStore notifications,
         SoftlinkOrganisationFinisher finish,
-        OrganisationLedgerLinker ledger)
+        OrganisationLedgerLinker ledger,
+        OrganisationGstinVerifier gstin,
+        OrganisationCreatedNotifier createdNotice)
     {
         _import = import;
         _notifications = notifications;
         _finish = finish;
         _ledger = ledger;
+        _gstin = gstin;
+        _createdNotice = createdNotice;
     }
 
     /// <summary>
@@ -61,6 +68,14 @@ public sealed class SoftlinkPipeline
         var finish = await _finish.FinishAsync(runId, onlyName: null, cancellationToken);
         var ledger = await _ledger.LinkAsync(runId, onlyName: null, cancellationToken);
 
+        // Softlink Reg tab: verify the GSTIN the Excel import wrote, and clear it when it does
+        // not come back valid. Only organisations created in this run are touched.
+        var gstin = await _gstin.VerifyAsync(runId, onlyName: null, cancellationToken);
+
+        // Last: announce each organisation created in this run, now that COD, Notes, G/L
+        // and GSTIN have all been attempted for it.
+        var createdNotice = await _createdNotice.NotifyAsync(runId, cancellationToken);
+
         var parts = new List<string> { import.Message };
         if (indiaCreated is not null)
         {
@@ -74,6 +89,8 @@ public sealed class SoftlinkPipeline
 
         parts.Add(finish.Message);
         parts.Add(ledger.Message);
+        parts.Add(gstin.Message);
+        parts.Add(createdNotice.Message);
 
         return new SoftlinkPipelineSummary(
             string.Join(" ", parts),

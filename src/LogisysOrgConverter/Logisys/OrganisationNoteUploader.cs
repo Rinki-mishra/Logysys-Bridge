@@ -43,14 +43,15 @@ public sealed class OrganisationNoteUploader
 
     public async Task<NoteUploadSummary> AttachAsync(Guid runId, string? onlyName, CancellationToken cancellationToken)
     {
-        // Only Created orgs — Status=Update matches every existing Softlink org on the form
-        // (1000+ rows / 4000+ Drive files) and Attach never finishes.
+        // Only organisations created in this run that have not had a notes attempt yet.
+        // Already-created rows (Attached or Failed) are left unchanged. Updates are excluded
+        // because those organisations already exist in Softlink.
         var query = _db.RunRows
             .Where(row => row.RunId == runId
                 && row.DocumentsJson != null
                 && row.DocumentsJson != "[]"
                 && row.ImportStatus == ImportStatuses.Created
-                && row.NotesUploadStatus != "Attached");
+                && row.NotesUploadStatus == null);
 
         List<ConversionRunRow> rows;
         if (!string.IsNullOrWhiteSpace(onlyName))
@@ -88,7 +89,11 @@ public sealed class OrganisationNoteUploader
             .Where(item => item.Documents.Count > 0)
             .ToList();
         var fileIds = rowDocs
-            .SelectMany(item => item.Documents)
+            .SelectMany(item =>
+            {
+                var done = PreviouslyAttachedLabels(item.Row.NotesUploadMessage, item.Documents);
+                return item.Documents.Where(doc => !done.Contains(doc.Label, StringComparer.OrdinalIgnoreCase));
+            })
             .Select(doc => GoogleDriveAccess.FileId(doc.Link))
             .Where(id => id is not null)
             .Cast<string>()
@@ -125,14 +130,31 @@ public sealed class OrganisationNoteUploader
             }
         }
 
-        var prepared = new List<(ConversionRunRow Row, List<(FormDocument Doc, string Path)> Files)>();
+        var prepared = new List<(ConversionRunRow Row, List<(FormDocument Doc, string Path)> Files, List<string> Already)>();
         var skipped = 0;
         var failed = 0;
         foreach (var (row, documents) in rowDocs)
         {
+            // A partial attach stays Failed so the organisation is retried. Skip labels that
+            // already landed, or the retry attaches KYC a second time and then fails the rest again.
+            var already = PreviouslyAttachedLabels(row.NotesUploadMessage, documents);
+            if (already.Count > 0)
+            {
+                _logger.LogInformation(
+                    "{Organisation}: {Count} note(s) already attached ({Labels}); uploading the rest.",
+                    row.OrganisationName,
+                    already.Count,
+                    string.Join(", ", already));
+            }
+
             var files = new List<(FormDocument Doc, string Path)>();
             foreach (var document in documents)
             {
+                if (already.Contains(document.Label, StringComparer.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 var fileId = GoogleDriveAccess.FileId(document.Link);
                 if (fileId is null || !downloaded.TryGetValue(fileId, out var file))
                 {
@@ -155,20 +177,33 @@ public sealed class OrganisationNoteUploader
 
             if (files.Count == 0)
             {
+                if (already.Count == documents.Count)
+                {
+                    row.NotesUploadStatus = "Attached";
+                    row.NotesUploadMessage =
+                        $"{already.Count} note(s) attached ({string.Join(", ", already)}) at {DateTime.UtcNow:u}.";
+                    await _db.SaveChangesAsync(cancellationToken);
+                    continue;
+                }
+
                 row.NotesUploadStatus = "Failed";
-                row.NotesUploadMessage = "No document could be downloaded from Google Drive (or each file was over Softlink's 2 MB limit).";
+                row.NotesUploadMessage = already.Count == 0
+                    ? "No document could be downloaded from Google Drive (or each file was over Softlink's 2 MB limit)."
+                    : $"{already.Count} of {documents.Count} note(s) attached ({string.Join(", ", already)}); remaining documents could not be downloaded from Google Drive (or each file was over Softlink's 2 MB limit) at {DateTime.UtcNow:u}.";
                 failed++;
                 await _db.SaveChangesAsync(cancellationToken);
                 continue;
             }
 
-            prepared.Add((row, files));
+            prepared.Add((row, files, already));
         }
 
         if (prepared.Count == 0)
         {
             return new NoteUploadSummary(rows.Count, 0, skipped, failed,
-                $"No documents ready to attach (skipped {skipped}, failed {failed}). Softlink Notes was not opened. Files over 2 MB cannot be attached; Load spreadsheet from mail if Drive downloads failed.");
+                failed == 0 && skipped == 0
+                    ? "Notes already attached. Softlink Notes was not opened."
+                    : $"No documents ready to attach (skipped {skipped}, failed {failed}). Softlink Notes was not opened. Files over 2 MB cannot be attached; Load spreadsheet from mail if Drive downloads failed.");
         }
 
         _logger.LogInformation("Attach: {Ready} organisation(s) ready for Softlink Notes upload.", prepared.Count);
@@ -178,7 +213,7 @@ public sealed class OrganisationNoteUploader
             var attached = 0;
             try
             {
-                foreach (var (row, files) in prepared)
+                foreach (var (row, files, already) in prepared)
                 {
                     token.ThrowIfCancellationRequested();
                     page = await LogisysBrowserSession.EnsureLivePageAsync(page);
@@ -208,7 +243,7 @@ public sealed class OrganisationNoteUploader
                         // Keep per-file outcomes. A failure on the second note used to throw out of
                         // this loop, discarding the first note's success and reporting the whole
                         // organisation as Failed even though a file had actually been attached.
-                        var attachedLabels = new List<string>();
+                        var attachedLabels = new List<string>(already);
                         var failedLabels = new List<string>();
                         foreach (var (document, path) in files)
                         {
@@ -233,11 +268,12 @@ public sealed class OrganisationNoteUploader
                         }
 
                         // Partial stays Failed so the organisation is retried, but the message now
-                        // says what actually landed instead of implying nothing did.
+                        // says what actually landed (including notes kept from an earlier attempt).
+                        var accounted = attachedLabels.Count + failedLabels.Count;
                         row.NotesUploadStatus = failedLabels.Count == 0 ? "Attached" : "Failed";
                         row.NotesUploadMessage = failedLabels.Count == 0
-                            ? $"{files.Count} note(s) attached ({string.Join(", ", attachedLabels)}) at {DateTime.UtcNow:u}."
-                            : $"{attachedLabels.Count} of {files.Count} note(s) attached"
+                            ? $"{attachedLabels.Count} note(s) attached ({string.Join(", ", attachedLabels)}) at {DateTime.UtcNow:u}."
+                            : $"{attachedLabels.Count} of {accounted} note(s) attached"
                               + (attachedLabels.Count > 0 ? $" ({string.Join(", ", attachedLabels)})" : string.Empty)
                               + $"; failed: {string.Join("; ", failedLabels)} at {DateTime.UtcNow:u}.";
                         await TryCloseOrgMasterAsync(master);
@@ -352,21 +388,27 @@ public sealed class OrganisationNoteUploader
 
     // Softlink Organization Master: Notes is the second-to-last main tab (notepad icon after KYC, before Globe).
     // Always click Notes for the current master — do not trust a leftover Notes pane from another org.
-    private static async Task OpenNotesTabAsync(IPage page)
+    // reopen: after a note is saved Softlink posts back to General. Click the Notes tab again even
+    // when an earlier check thought it was open.
+    private static async Task OpenNotesTabAsync(IPage page, bool reopen = false)
     {
-        // Already there - nothing to do. Makes this safe to call before every note.
-        if (await NotesGridReadyAsync(page))
+        if (!reopen && await NotesGridReadyAsync(page))
         {
             return;
         }
 
         if (await ClickSecondToLastMasterTabAsync(page))
         {
-            await page.WaitForTimeoutAsync(1_000);
-            if (await NotesGridReadyAsync(page))
+            await page.WaitForTimeoutAsync(700);
+            if (await WaitForNotesGridAsync(page))
             {
                 return;
             }
+        }
+
+        if (await NotesGridReadyAsync(page))
+        {
+            return;
         }
 
         var candidates = new[]
@@ -441,24 +483,35 @@ public sealed class OrganisationNoteUploader
         return false;
     }
 
+    private static async Task<bool> WaitForNotesGridAsync(IPage page)
+    {
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            if (await NotesGridReadyAsync(page))
+            {
+                return true;
+            }
+
+            await page.WaitForTimeoutAsync(250);
+        }
+
+        return false;
+    }
+
     private static async Task<bool> NotesGridReadyAsync(IPage page)
     {
-        // Notes pane shows Date / Created By / Notes with New at the bottom.
-        foreach (var root in new[] { page.Locator("body") }.Concat(page.Frames.Where(f => f != page.MainFrame).Select(f => f.Locator("body"))))
+        // The words "Created By", "Notes" and "New" exist on General (the branch grid and the
+        // tab label) even when the Notes pane is hidden. Only the visible Notes grid counts.
+        foreach (var frame in page.Frames.ToList())
         {
             try
             {
-                var createdBy = root.GetByText("Created By", new() { Exact = true });
-                var notesHeader = root.GetByText("Notes", new() { Exact = true });
-                var newBtn = root.GetByText("New", new() { Exact = true });
-                if (await createdBy.CountAsync() > 0 && await notesHeader.CountAsync() > 0
-                    && await newBtn.CountAsync() > 0)
-                {
-                    return true;
-                }
-
-                if (await page.GetByText("Add Note", new PageGetByTextOptions { Exact = false }).CountAsync() > 0
-                    || await page.Locator("text=Predefined Notes").CountAsync() > 0)
+                if (await frame.EvaluateAsync<bool>("""
+                    () => {
+                      const grid = document.getElementById('NotesControl1_dgNotes');
+                      return !!(grid && grid.offsetParent);
+                    }
+                    """))
                 {
                     return true;
                 }
@@ -479,12 +532,9 @@ public sealed class OrganisationNoteUploader
         // use a DOM click instead, then wait for the iframe to unload.
         await DismissOpenNoteDialogsAsync(page);
 
-        // Saving a note is a postback, and Softlink snaps the master back to General afterwards -
-        // the same behaviour the COD path already works around. OpenNotesTabAsync used to run once
-        // before the loop, so note 1 succeeded and every later note clicked a "New" that was no
-        // longer the Notes grid's. Re-open the tab for each note; it returns immediately when the
-        // grid is already showing.
-        await OpenNotesTabAsync(page);
+        // Saving a note is a postback, and Softlink snaps the master back to General afterwards.
+        // Click the Notes tab again before every New, including the first note of a retry.
+        await OpenNotesTabAsync(page, reopen: true);
 
         // After saving a note Softlink posts back and re-renders the Notes grid. Clicking New while
         // that is in flight produced no dialog at all. Wait for the previous dialog to be gone first.
@@ -525,7 +575,9 @@ public sealed class OrganisationNoteUploader
         {
             if (!await ClickNotesNewAsync(page))
             {
-                throw new LogisysException("The Notes New button was not found (open the notepad tab after KYC).");
+                throw new LogisysException(
+                    "No Notes New control opened the Add Note dialog. "
+                    + await DescribeNotesNewStateAsync(page));
             }
         }
         catch (PlaywrightException ex)
@@ -586,10 +638,13 @@ public sealed class OrganisationNoteUploader
             throw new LogisysException("Add Note attach/save failed: " + FirstLine(ex.Message));
         }
 
-        // Dialog iframe usually unloads after Save.
+        // Softlink does NOT unload the dialog iframe after Save - it keeps one frame and hides
+        // and clears it (observed: uploadFrames=1, notes=1, visible=False, value=""). Waiting for
+        // the frame to disappear therefore always ran the full 10s and then clicked Close on an
+        // already-hidden dialog, once per note. Wait for it to stop being VISIBLE instead.
         for (var i = 0; i < 40; i++)
         {
-            if (FindUploadAttachmentFrame(page) is null)
+            if (!await NoteDialogVisibleAsync(page))
             {
                 return;
             }
@@ -603,12 +658,27 @@ public sealed class OrganisationNoteUploader
 
     private static async Task DismissOpenNoteDialogsAsync(IPage page)
     {
+        // Softlink keeps one UploadAttachment frame and hides it after Save. Forcing
+        // #lpopEmbedWin_container to display:none left that inline style in place, so the
+        // next New opened the dialog inside a container Playwright could never see.
+        // Close only a dialog that is actually on screen, and leave the container's style alone.
+        if (!await NoteDialogVisibleAsync(page))
+        {
+            return;
+        }
+
         foreach (var frame in page.Frames.ToList())
         {
             try
             {
                 var url = frame.Url ?? string.Empty;
                 if (!url.Contains("UploadAttachment", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var notes = frame.Locator("#txtNotes");
+                if (await notes.CountAsync() == 0 || !await notes.First.IsVisibleAsync())
                 {
                     continue;
                 }
@@ -626,20 +696,6 @@ public sealed class OrganisationNoteUploader
         }
 
         await page.WaitForTimeoutAsync(400);
-
-        // Softlink embeds Add Note in #lpopEmbedWin_container — hide if still stuck.
-        try
-        {
-            await page.EvaluateAsync("""
-                () => {
-                  const win = document.querySelector('#lpopEmbedWin_container');
-                  if (win) win.style.display = 'none';
-                }
-                """);
-        }
-        catch (PlaywrightException)
-        {
-        }
     }
 
     private static async Task TryCloseOrgMasterAsync(IPage master)
@@ -808,42 +864,129 @@ public sealed class OrganisationNoteUploader
         return null;
     }
 
-    private static async Task<bool> ClickNotesNewAsync(IPage page)
+    /// <summary>True once an Upload Attachment dialog is on screen with an editable notes box.</summary>
+    private static async Task<bool> NoteDialogVisibleAsync(IPage page)
     {
-        // Prefer DOM click on Softlink Notes New — avoids 30s actionability waits under overlays.
-        foreach (var frame in page.Frames)
+        foreach (var frame in page.Frames.ToList())
         {
+            if (!(frame.Url ?? string.Empty).Contains("UploadAttachment", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             try
             {
-                var clicked = await frame.EvaluateAsync<bool>("""
-                    () => {
-                      const exact = document.querySelector('#NotesControl1_btnNew');
-                      if (exact && !exact.classList.contains('aspNetDisabled')) {
-                        exact.click();
-                        return true;
-                      }
-                      const norm = (t) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
-                      const nodes = [...document.querySelectorAll('a.GridLinkButton_Add, a, span, td, button, input[type="button"], input[type="submit"]')];
-                      const el = nodes.find(n => {
-                        const t = norm(n.value || n.textContent);
-                        if (t !== 'new') return false;
-                        if (n.disabled || n.classList.contains('aspNetDisabled')) return false;
-                        const id = (n.id || '').toLowerCase();
-                        if (id.includes('savenew') || id.includes('saveandnew')) return false;
-                        return true;
-                      });
-                      if (!el) return false;
-                      el.click();
-                      return true;
-                    }
-                    """);
-                if (clicked)
+                var notes = frame.Locator("#txtNotes");
+                if (await notes.CountAsync() > 0 && await notes.First.IsVisibleAsync())
                 {
                     return true;
                 }
             }
             catch (PlaywrightException)
             {
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Inventory of what the page offers when no "New" opens the dialog: which candidates exist,
+    /// what they are, and whether a dialog frame is present but hidden.
+    /// </summary>
+    private static async Task<string> DescribeNotesNewStateAsync(IPage page)
+    {
+        try
+        {
+            var inventory = await page.EvaluateAsync<string>("""
+                () => {
+                  const norm = (t) => (t || '').replace(/\s+/g, ' ').trim();
+                  const low = (t) => norm(t).toLowerCase();
+                  const all = [...document.querySelectorAll(
+                    'a.GridLinkButton_Add, a, span, td, button, input[type="button"], input[type="submit"]')];
+                  const news = all.filter(n => low(n.value || n.textContent) === 'new');
+                  const describe = (n) => (n.tagName
+                      + (n.id ? '#' + n.id : '')
+                      + (n.offsetParent ? '' : '(hidden)')
+                      + (n.disabled || n.classList.contains('aspNetDisabled') ? '(disabled)' : ''));
+                  const grid = document.getElementById('NotesControl1_dgNotes');
+                  const bits = [];
+                  bits.push('newTotal=' + news.length);
+                  bits.push('newList=[' + news.slice(0, 6).map(describe).join(' , ') + ']');
+                  bits.push('btnNew=' + (document.getElementById('NotesControl1_btnNew') ? 'present' : 'absent'));
+                  bits.push('notesGrid=' + (grid ? (grid.offsetParent ? 'visible' : 'hidden') : 'absent'));
+                  bits.push('notesRows=' + (grid ? grid.querySelectorAll('tr').length : 0));
+                  bits.push('frames=' + window.frames.length);
+                  return bits.join(' ');
+                }
+                """);
+
+            var dialogs = new List<string>();
+            foreach (var frame in page.Frames.ToList())
+            {
+                if (!(frame.Url ?? string.Empty).Contains("UploadAttachment", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var notes = frame.Locator("#txtNotes");
+                    var count = await notes.CountAsync();
+                    var visible = count > 0 && await notes.First.IsVisibleAsync();
+                    dialogs.Add($"[notes={count},visible={visible}]");
+                }
+                catch (PlaywrightException)
+                {
+                    dialogs.Add("[unreadable]");
+                }
+            }
+
+            return $"{inventory} uploadFrames={dialogs.Count} {string.Join(" ", dialogs)}";
+        }
+        catch (PlaywrightException ex)
+        {
+            return "state unreadable: " + FirstLine(ex.Message);
+        }
+    }
+
+    private static async Task<bool> ClickNotesNewAsync(IPage page)
+    {
+        // After the first note, General's branch grid also shows a visible "New". Clicking that
+        // one does not open Add Note. Only the Notes grid button does, and only once the dialog
+        // box is actually visible (Softlink reuses a hidden UploadAttachment frame).
+        foreach (var frame in page.Frames.ToList())
+        {
+            bool clicked;
+            try
+            {
+                clicked = await frame.EvaluateAsync<bool>("""
+                    () => {
+                      const button = document.getElementById('NotesControl1_btnNew');
+                      if (!button || button.disabled || button.classList.contains('aspNetDisabled')) return false;
+                      button.scrollIntoView({ block: 'center', inline: 'nearest' });
+                      button.click();
+                      return true;
+                    }
+                    """);
+            }
+            catch (PlaywrightException)
+            {
+                continue;
+            }
+
+            if (!clicked)
+            {
+                continue;
+            }
+
+            for (var wait = 0; wait < 16; wait++)
+            {
+                await page.WaitForTimeoutAsync(250);
+                if (await NoteDialogVisibleAsync(page))
+                {
+                    return true;
+                }
             }
         }
 
@@ -909,6 +1052,37 @@ public sealed class OrganisationNoteUploader
         catch (IOException)
         {
         }
+    }
+
+    private static List<string> PreviouslyAttachedLabels(string? message, IReadOnlyList<FormDocument> documents)
+    {
+        var attached = new List<string>();
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return attached;
+        }
+
+        var match = Regex.Match(
+            message,
+            @"note\(s\) attached \((?<labels>[^)]*)\)",
+            RegexOptions.IgnoreCase);
+        if (!match.Success)
+        {
+            return attached;
+        }
+
+        var recorded = match.Groups["labels"].Value
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var document in documents)
+        {
+            if (recorded.Contains(document.Label))
+            {
+                attached.Add(document.Label);
+            }
+        }
+
+        return attached;
     }
 
     private static string FirstLine(string text)

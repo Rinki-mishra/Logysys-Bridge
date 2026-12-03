@@ -319,7 +319,10 @@ public sealed class ConversionStore
             ? null
             : JsonSerializer.Serialize(new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
             {
-                ["X"] = ready.Cells.TryGetValue("X", out var flag) ? flag : null
+                ["X"] = ready.Cells.TryGetValue("X", out var flag) ? flag : null,
+                // Kept so the Softlink GSTIN verify step can skip organisations without one,
+                // instead of opening every Organization Master to find out.
+                ["REG-GSTIN"] = ready.Cells.TryGetValue("REG-GSTIN", out var gst) ? gst : null
             })
     };
 

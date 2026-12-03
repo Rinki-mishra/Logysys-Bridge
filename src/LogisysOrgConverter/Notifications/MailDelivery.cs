@@ -65,6 +65,11 @@ public sealed class MailDelivery
         var message = new MimeMessage();
         message.From.Add(new MailboxAddress(_options.FromName, from));
         message.To.Add(new MailboxAddress(draft.RecipientName ?? string.Empty, draft.RecipientEmail));
+        foreach (var extra in draft.AlsoTo ?? Array.Empty<string>())
+        {
+            message.To.Add(MailboxAddress.Parse(extra));
+        }
+
         foreach (var cc in _options.Cc.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             message.Cc.Add(MailboxAddress.Parse(cc));
