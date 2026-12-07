@@ -63,7 +63,7 @@ public sealed class SoftlinkPipelineWorker : BackgroundService
                             : "Opening Softlink Edge for run {RunId}; autofilling User Id/Password, waiting for Security Code + Log In if needed.",
                         runId);
                     await softlink.EnsureReadyAsync(stoppingToken);
-                    _queue.SetRunning(runId, "Softlink signed in — running Upload → Created → Finish → India G/L.");
+                    _queue.SetRunning(runId, "Softlink signed in — running Upload → Created → Finish → Address update → India G/L.");
                 }
 
                 SoftlinkPipelineSummary summary;
@@ -228,6 +228,13 @@ public sealed class SoftlinkPipelineWorker : BackgroundService
                     Dash(row.CodMarkStatus),
                     Dash(row.NotesUploadStatus),
                     Dash(row.LedgerLinkStatus));
+                if (row.Status == RowStatuses.Update)
+                {
+                    _logger.LogInformation(
+                        "           | address={Address} | {Message}",
+                        Dash(row.AddressUpdateStatus),
+                        string.IsNullOrWhiteSpace(row.AddressUpdateMessage) ? "-" : row.AddressUpdateMessage);
+                }
             }
 
             _logger.LogInformation("--------------------------------------------------------");

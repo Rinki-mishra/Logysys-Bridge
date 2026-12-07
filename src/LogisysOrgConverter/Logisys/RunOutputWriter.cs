@@ -149,6 +149,11 @@ public sealed class RunOutputWriter
         sb.AppendLine($"Overseas organisations (ready to create): {run.OverseasCount}");
         sb.AppendLine($"Held: {run.HeldCount}");
         sb.AppendLine($"Address updates (already in Logi-Sys): {updates.Count}");
+        var addressRows = updates.Where(row => !string.IsNullOrWhiteSpace(row.City) && !string.IsNullOrWhiteSpace(row.Country)).ToList();
+        sb.AppendLine($"Address branches with city and country: {addressRows.Count}");
+        sb.AppendLine($"Address branch added: {addressRows.Count(row => row.AddressUpdateStatus == "Done")}");
+        sb.AppendLine($"Address branch failed: {addressRows.Count(row => row.AddressUpdateStatus == "Failed")}");
+        sb.AppendLine($"Address branch pending: {addressRows.Count(row => row.AddressUpdateStatus is not ("Done" or "Failed"))}");
         sb.AppendLine($"Merged duplicates: {merged.Count}");
         sb.AppendLine($"Overseas agents awaiting approval: {approvals.Count}");
         sb.AppendLine();
@@ -261,6 +266,11 @@ public sealed class RunOutputWriter
             if (!string.IsNullOrWhiteSpace(row.LedgerLinkMessage))
             {
                 sb.AppendLine($"    G/L note: {row.LedgerLinkMessage}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(row.AddressUpdateMessage))
+            {
+                sb.AppendLine($"    Address note: {row.AddressUpdateMessage}");
             }
         }
     }

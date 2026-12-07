@@ -30,7 +30,14 @@ public static class SchemaUpgrade
         "IF COL_LENGTH('dbo.RunRows', 'CodMarkStatus') IS NULL ALTER TABLE dbo.RunRows ADD [CodMarkStatus] nvarchar(40) NULL;",
         "IF COL_LENGTH('dbo.RunRows', 'CodMarkMessage') IS NULL ALTER TABLE dbo.RunRows ADD [CodMarkMessage] nvarchar(max) NULL;",
         "IF COL_LENGTH('dbo.RunRows', 'LedgerLinkStatus') IS NULL ALTER TABLE dbo.RunRows ADD [LedgerLinkStatus] nvarchar(40) NULL;",
-        "IF COL_LENGTH('dbo.RunRows', 'LedgerLinkMessage') IS NULL ALTER TABLE dbo.RunRows ADD [LedgerLinkMessage] nvarchar(max) NULL;"
+        "IF COL_LENGTH('dbo.RunRows', 'LedgerLinkMessage') IS NULL ALTER TABLE dbo.RunRows ADD [LedgerLinkMessage] nvarchar(max) NULL;",
+        "IF COL_LENGTH('dbo.RunRows', 'BranchAddress1') IS NULL ALTER TABLE dbo.RunRows ADD [BranchAddress1] nvarchar(max) NULL;",
+        "IF COL_LENGTH('dbo.RunRows', 'BranchAddress2') IS NULL ALTER TABLE dbo.RunRows ADD [BranchAddress2] nvarchar(max) NULL;",
+        "IF COL_LENGTH('dbo.RunRows', 'BranchAddress3') IS NULL ALTER TABLE dbo.RunRows ADD [BranchAddress3] nvarchar(max) NULL;",
+        "IF COL_LENGTH('dbo.RunRows', 'PostalCode') IS NULL ALTER TABLE dbo.RunRows ADD [PostalCode] nvarchar(40) NULL;",
+        "IF COL_LENGTH('dbo.RunRows', 'Telephone') IS NULL ALTER TABLE dbo.RunRows ADD [Telephone] nvarchar(80) NULL;",
+        "IF COL_LENGTH('dbo.RunRows', 'AddressUpdateStatus') IS NULL ALTER TABLE dbo.RunRows ADD [AddressUpdateStatus] nvarchar(40) NULL;",
+        "IF COL_LENGTH('dbo.RunRows', 'AddressUpdateMessage') IS NULL ALTER TABLE dbo.RunRows ADD [AddressUpdateMessage] nvarchar(max) NULL;"
     ];
 
     public static async Task ApplyAsync(AppDbContext db, CancellationToken cancellationToken = default)

@@ -71,6 +71,9 @@ public sealed class AppDbContext : DbContext
             entity.Property(item => item.City).HasMaxLength(200);
             entity.Property(item => item.State).HasMaxLength(200);
             entity.Property(item => item.Country).HasMaxLength(200);
+            entity.Property(item => item.PostalCode).HasMaxLength(40);
+            entity.Property(item => item.Telephone).HasMaxLength(80);
+            entity.Property(item => item.AddressUpdateStatus).HasMaxLength(40);
             entity.Property(item => item.RequesterEmail).HasMaxLength(320);
             entity.Property(item => item.RequesterName).HasMaxLength(200);
             entity.Property(item => item.ImportStatus).HasMaxLength(20);

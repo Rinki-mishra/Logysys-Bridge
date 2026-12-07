@@ -13,13 +13,14 @@ public sealed record SoftlinkPipelineSummary(
 
 /// <summary>
 /// Phase A orchestrator: runs the same Softlink steps as the run-page buttons, in order.
-/// Does not change upload / Created / COD / Notes / G/L logic — only sequences existing calls.
+/// Does not change upload / Created / COD / Notes / G/L logic. Address-update branches run after Finish.
 /// </summary>
 public sealed class SoftlinkPipeline
 {
     private readonly OrganisationImportUploader _import;
     private readonly NotificationStore _notifications;
     private readonly SoftlinkOrganisationFinisher _finish;
+    private readonly OrganisationAddressUpdater _address;
     private readonly OrganisationLedgerLinker _ledger;
     private readonly OrganisationGstinVerifier _gstin;
     private readonly OrganisationCreatedNotifier _createdNotice;
@@ -28,6 +29,7 @@ public sealed class SoftlinkPipeline
         OrganisationImportUploader import,
         NotificationStore notifications,
         SoftlinkOrganisationFinisher finish,
+        OrganisationAddressUpdater address,
         OrganisationLedgerLinker ledger,
         OrganisationGstinVerifier gstin,
         OrganisationCreatedNotifier createdNotice)
@@ -35,6 +37,7 @@ public sealed class SoftlinkPipeline
         _import = import;
         _notifications = notifications;
         _finish = finish;
+        _address = address;
         _ledger = ledger;
         _gstin = gstin;
         _createdNotice = createdNotice;
@@ -43,7 +46,7 @@ public sealed class SoftlinkPipeline
     /// <summary>
     /// Same order as manual Softlink work today:
     /// Upload Organisations → Mark all created (India, then Overseas, no error log)
-    /// → Finish (COD + Notes) → Link India G/L.
+    /// → Finish (COD + Notes) → address-update branches → Link India G/L.
     /// Emails are not sent here (same as not clicking Send emails).
     /// </summary>
     public async Task<SoftlinkPipelineSummary> RunAsync(Guid runId, CancellationToken cancellationToken)
@@ -66,6 +69,8 @@ public sealed class SoftlinkPipeline
         }
 
         var finish = await _finish.FinishAsync(runId, onlyName: null, cancellationToken);
+        // Existing organisations only. New-org create, COD, Notes and G/L are unchanged.
+        var address = await _address.ApplyAsync(runId, cancellationToken);
         var ledger = await _ledger.LinkAsync(runId, onlyName: null, cancellationToken);
 
         // Softlink Reg tab: verify the GSTIN the Excel import wrote, and clear it when it does
@@ -88,6 +93,7 @@ public sealed class SoftlinkPipeline
         }
 
         parts.Add(finish.Message);
+        parts.Add(address.Message);
         parts.Add(ledger.Message);
         parts.Add(gstin.Message);
         parts.Add(createdNotice.Message);

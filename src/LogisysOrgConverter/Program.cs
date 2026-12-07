@@ -94,7 +94,9 @@ builder.Services.Configure<LogisysOptions>(builder.Configuration.GetSection(Logi
 builder.Services.AddSingleton<LogisysBrowserSession>();
 builder.Services.AddScoped<OrganisationNoteUploader>();
 builder.Services.AddScoped<OrganisationCodMarker>();
-builder.Services.AddScoped<OrganisationLedgerLinker>();
+builder.Services.AddScoped<OrganisationAddressUpdater>();
+builder.Services.AddScoped<OrganisationLedgerLinker>();
+
 builder.Services.AddScoped<OrganisationGstinVerifier>();
 builder.Services.AddScoped<OrganisationImportUploader>();
 builder.Services.AddScoped<SoftlinkOrganisationFinisher>();

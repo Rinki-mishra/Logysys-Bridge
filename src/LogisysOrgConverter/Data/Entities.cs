@@ -92,6 +92,22 @@ public sealed class ConversionRunRow
 
     public string? Country { get; set; }
 
+    // Branch lines for an address update. Filled only on Status = Update rows.
+    public string? BranchAddress1 { get; set; }
+
+    public string? BranchAddress2 { get; set; }
+
+    public string? BranchAddress3 { get; set; }
+
+    public string? PostalCode { get; set; }
+
+    public string? Telephone { get; set; }
+
+    // Softlink branch add for an organisation that already exists. Done is not repeated.
+    public string? AddressUpdateStatus { get; set; }
+
+    public string? AddressUpdateMessage { get; set; }
+
     public string? RequesterEmail { get; set; }
 
     public string? RequesterName { get; set; }

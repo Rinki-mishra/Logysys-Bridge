@@ -35,7 +35,7 @@ public sealed class SoftlinkPipelineQueue
         _status[runId] = new SoftlinkPipelineJobStatus(
             runId,
             "Running",
-            message ?? "Opening Softlink Edge if needed, then Upload → Created → Finish → India G/L. Enter Security Code in Edge when the login page appears.",
+            message ?? "Opening Softlink Edge if needed, then Upload → Created → Finish → Address update → India G/L. Enter Security Code in Edge when the login page appears.",
             DateTime.UtcNow);
 
     public void SetSucceeded(Guid runId, string message) =>
